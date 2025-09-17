@@ -8,6 +8,7 @@ import {
 	type MutableRefObject,
 	type RefCallback,
 	useCallback,
+	useEffect,
 	useMemo,
 	useRef,
 	useState,
@@ -151,7 +152,17 @@ export const useStickToBottom = (
 ): StickToBottomInstance => {
 	const [escapedFromLock, updateEscapedFromLock] = useState(false);
 	const [isAtBottom, updateIsAtBottom] = useState(options.initial !== false);
-	const [isNearBottom, setIsNearBottom] = useState(false);
+	const [isNearBottom, updateIsNearBottom] = useState(false);
+
+	// Track previous values to prevent unnecessary re-renders
+	const previousValues = useRef({
+		escapedFromLock: false,
+		isNearBottom: false,
+		isAtBottom: options.initial !== false,
+	});
+
+	// Throttling mechanism to reduce render frequency
+	const throttleRaf = useRef<number | null>(null);
 
 	const optionsRef = useRef<StickToBottomOptions>(null!);
 	optionsRef.current = options;
@@ -174,14 +185,38 @@ export const useStickToBottom = (
 	}, []);
 
 	const setIsAtBottom = useCallback((isAtBottom: boolean) => {
-		state.isAtBottom = isAtBottom;
-		updateIsAtBottom(isAtBottom);
+		if (previousValues.current.isAtBottom !== isAtBottom) {
+			previousValues.current.isAtBottom = isAtBottom;
+			state.isAtBottom = isAtBottom;
+			updateIsAtBottom(isAtBottom);
+		}
 	}, []);
 
 	const setEscapedFromLock = useCallback((escapedFromLock: boolean) => {
-		state.escapedFromLock = escapedFromLock;
-		updateEscapedFromLock(escapedFromLock);
+		if (previousValues.current.escapedFromLock !== escapedFromLock) {
+			previousValues.current.escapedFromLock = escapedFromLock;
+			state.escapedFromLock = escapedFromLock;
+			updateEscapedFromLock(escapedFromLock);
+		}
 	}, []);
+
+	const setIsNearBottom = useCallback((isNearBottom: boolean) => {
+		if (previousValues.current.isNearBottom !== isNearBottom) {
+			previousValues.current.isNearBottom = isNearBottom;
+			updateIsNearBottom(isNearBottom);
+		}
+	}, []);
+
+	const setIsNearBottomThrottled = useCallback((isNearBottom: boolean) => {
+		if (throttleRaf.current) {
+			return;
+		}
+
+		throttleRaf.current = requestAnimationFrame(() => {
+			throttleRaf.current = null;
+			setIsNearBottom(isNearBottom);
+		});
+	}, [setIsNearBottom]);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: not needed
 	const state = useMemo<StickToBottomState>(() => {
@@ -417,7 +452,7 @@ export const useStickToBottom = (
 				lastScrollTop = ignoreScrollToTop;
 			}
 
-			setIsNearBottom(state.isNearBottom);
+			setIsNearBottomThrottled(state.isNearBottom);
 
 			/**
 			 * Scroll events may come before a ResizeObserver event,
@@ -462,7 +497,7 @@ export const useStickToBottom = (
 				}
 			}, 1);
 		},
-		[setEscapedFromLock, setIsAtBottom, isSelecting, state],
+		[setEscapedFromLock, setIsAtBottom, setIsNearBottomThrottled, isSelecting, state],
 	);
 
 	const handleWheel = useCallback(
@@ -525,7 +560,7 @@ export const useStickToBottom = (
 				state.scrollTop = state.targetScrollTop;
 			}
 
-			setIsNearBottom(state.isNearBottom);
+			setIsNearBottomThrottled(state.isNearBottom);
 
 			if (difference >= 0) {
 				/**
@@ -577,6 +612,15 @@ export const useStickToBottom = (
 		});
 
 		state.resizeObserver?.observe(content);
+	}, [scrollToBottom, setEscapedFromLock, setIsAtBottom, setIsNearBottomThrottled, state]);
+
+	// Cleanup function to cancel pending animation frames
+	useEffect(() => {
+		return () => {
+			if (throttleRaf.current) {
+				cancelAnimationFrame(throttleRaf.current);
+			}
+		};
 	}, []);
 
 	return {
